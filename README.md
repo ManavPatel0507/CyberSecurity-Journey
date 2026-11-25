@@ -1,6 +1,6 @@
 # 🛡️ Cybersecurity Journey
 **👤 Manav Patel**  
-3rd Year B.E. Computer Science & Design Engineering Student, India
+4th Year B.E. Computer Science & Design Engineering Student, India
 
 ---
 

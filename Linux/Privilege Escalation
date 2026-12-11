@@ -1,18 +1,186 @@
-# SUID & Privilege Escalation
+# Linux Privilege Escalation — Core Techniques Cheat Sheet
 
-## Concept
-SUID (Set User ID) is a permission bit that allows a program to run with the permissions of its owner rather than the user executing it. In pentesting, this is one of the most common ways
-to "escalate" privileges to root by finding programs that are improperly secured.
+**Topic:** Linux Privilege Escalation  
+**Context:** CTFs / OverTheWire-style boxes / general pentesting  
+**Primary Reference:** [GTFOBins](https://gtfobins.github.io/)
 
-## The Hunting Command
+---
+
+## Overview
+
+Privilege escalation on Linux is the process of going from a low-privilege shell (e.g. `www-data`, a regular user) to `root`. It almost never comes down to one single trick — it's about **enumerating broadly** across a handful of known weak points, then cross-referencing anything interesting against **GTFOBins**.
+
+The six core techniques covered here:
+
+| # | Technique | What You're Looking For |
+|---|---|---|
+| 1 | SUID Binaries | Programs that run with the owner's (often root's) permissions |
+| 2 | Sudo Misconfigurations | Commands you can run as root without a full password |
+| 3 | Cron Jobs | Scheduled tasks run by root that you can hijack |
+| 4 | Kernel Exploits | Bugs in the OS core itself (CVEs) |
+| 5 | Linux Capabilities | Binaries with specific root-like "powers" attached |
+| 6 | Writable Files | Sensitive files (e.g. `/etc/passwd`) left insecurely writable |
+
+---
+
+## Primary Resource: GTFOBins
+
+[**GTFOBins**](https://gtfobins.github.io/) is the essential reference for this entire process. It's a curated list of common Unix binaries and exactly how each one can be abused to bypass restrictions — broken down by function: `sudo`, `suid`, `capabilities`, `shell`, `file-read`, `file-write`, etc.
+
+> **Rule of thumb:** Any time you find a binary during enumeration (via SUID, sudo, or capabilities), your very next step is checking it against GTFOBins before trying anything manually.
+
+---
+
+## 1. SUID Binaries
+
+### Concept
+SUID (Set User ID) is a permission bit that allows a program to run with the permissions of its **owner**, rather than the user executing it. If a SUID binary is owned by root and has a function that can read files, write files, or spawn a shell, it can be abused to escalate straight to root.
+
+### Hunting Command
 ```bash
 find / -perm -4000 -type f 2>/dev/null
+```
 
-## Command Breakdown
-/ : Search the entire file system starting from root.
--perm -4000 : Specifically look for the SUID bit.
--type f : Only return files (exclude directories).
-2>/dev/null : Hide "Permission Denied" errors to keep the output clean.
+### Command Breakdown
+| Part | Meaning |
+|---|---|
+| `/` | Search the entire file system starting from root |
+| `-perm -4000` | Specifically look for the SUID bit |
+| `-type f` | Only return files (exclude directories) |
+| `2>/dev/null` | Hide "Permission Denied" errors to keep output clean |
 
-## Next Steps
-Once the list is generated, check the specific binaries to see if they can be used to spawn a shell or read sensitive files (e.g., check on GTFOBins).
+### Next Steps
+Check each binary in the output against GTFOBins' **SUID** function to see if it can spawn a shell or read sensitive files (e.g. `/etc/shadow`).
+
+---
+
+## 2. Sudo Misconfigurations
+
+### Concept
+`sudo -l` shows which commands your current user is allowed to run as another user (usually root) — and under what conditions. If a command is allowed with `NOPASSWD`, or the binary itself can be abused to break out to a shell, you can escalate directly without ever knowing root's password.
+
+### Hunting Command
+```bash
+sudo -l
+```
+
+### Command Breakdown
+Lists every sudo rule that applies to the current user: which binaries, as which user, and whether a password is required (`NOPASSWD` is the key flag to look for).
+
+### Next Steps
+Cross-reference every allowed binary against GTFOBins' **sudo** function. Commonly abused binaries include `vim`, `find`, `less`, `awk`, `python`, and `nmap` (interactive mode) — many of these can drop straight into a root shell even with restricted sudo access.
+
+---
+
+## 3. Cron Jobs
+
+### Concept
+Cron jobs are tasks scheduled to run automatically, often as root. If the script a cron job executes is writable by your user, or it calls a binary without an absolute path (and you control `$PATH`), you can hijack it to run your own code the next time it fires.
+
+### Hunting Commands
+```bash
+cat /etc/crontab
+ls -la /etc/cron.d/ /etc/cron.daily/ /etc/cron.hourly/
+crontab -l
+```
+
+### Command Breakdown
+These reveal what's scheduled, how often, and which user runs it. The key thing to check isn't just *that* a job exists, but whether the **script it points to** is writable.
+
+### Next Steps
+For any script referenced by a root cron job, check its permissions:
+```bash
+ls -la /path/to/script.sh
+```
+If it's writable, inject a reverse shell or a command that copies `bash` with the SUID bit set. For jobs you can't read directly (no access to crontab), a tool like **pspy** lets you watch processes execute live without needing root.
+
+---
+
+## 4. Kernel Exploits
+
+### Concept
+The Linux kernel itself occasionally has vulnerabilities (CVEs) that let *any* local user escalate straight to root — well-known examples include **Dirty Cow** (CVE-2016-5195) and **Dirty Pipe** (CVE-2022-0847). Identifying the exact kernel version lets you search for a matching public exploit.
+
+### Hunting Command
+```bash
+uname -a
+cat /etc/os-release
+```
+
+### Command Breakdown
+`uname -a` outputs the kernel name, version, and architecture — everything needed to search an exploit database. `/etc/os-release` confirms the distro, which can matter for exploit compatibility.
+
+### Next Steps
+Search the version against **Exploit-DB** / `searchsploit` (GTFOBins doesn't cover kernel bugs — this is the one category it won't help with).
+
+> ⚠️ **Caution:** Kernel exploits are the most powerful option but also the riskiest — a bad one can crash or corrupt the target. Treat this as a **last resort**, and only ever run it within a scope you're authorized to test (CTFs, labs, or an engagement with explicit permission).
+
+---
+
+## 5. Linux Capabilities
+
+### Concept
+Capabilities break up what used to be all-or-nothing root power into fine-grained permissions (e.g. `cap_setuid`, `cap_dac_override`, `cap_net_raw`) that can be attached to a specific binary without making it fully SUID root. A binary holding a dangerous capability can still be abused to escalate privileges, much like a SUID binary.
+
+### Hunting Command
+```bash
+getcap -r / 2>/dev/null
+```
+
+### Command Breakdown
+| Part | Meaning |
+|---|---|
+| `getcap` | Lists capabilities set on a file |
+| `-r /` | Search recursively, starting from root |
+| `2>/dev/null` | Suppress permission errors |
+
+### Next Steps
+Check the binary + capability combination against GTFOBins' **Capabilities** function column — a binary with `cap_setuid` set, for example, can often be used to spawn a root shell directly.
+
+---
+
+## 6. Writable Files
+
+### Concept
+Sensitive system files or scripts executed by privileged processes should never be writable by a low-privilege user. If files like `/etc/passwd`, `/etc/shadow`, a privileged cron script, or a systemd service file are left writable, you can plant a backdoor directly.
+
+### Hunting Commands
+```bash
+find / -writable -type f 2>/dev/null | grep -v "^/proc"
+ls -la /etc/passwd /etc/shadow
+```
+
+### Command Breakdown
+The `find` command lists every file the current user can write to, system-wide (excluding the noisy `/proc` filesystem). The direct `ls -la` check targets the two classic high-value files.
+
+### Next Steps
+If `/etc/passwd` is writable, generate a password hash and append a new root-level user directly:
+```bash
+openssl passwd -1 "newpassword"
+echo 'hacker:<generated_hash>:0:0::/root:/bin/bash' >> /etc/passwd
+su hacker
+```
+The `0:0` sets both UID and GID to 0 — root.
+
+---
+
+## General Enumeration Workflow
+
+Rather than running every command above manually one at a time, it's standard practice to start with an automated enumeration script to triage quickly, then dig into whatever it flags:
+
+1. **LinPEAS** ([GitHub](https://github.com/carlospolop/PEASS-ng)) — the most comprehensive option; colour-codes likely escalation paths
+2. **LinEnum.sh** — older, lighter alternative
+3. **pspy** — watch running processes/cron jobs live without needing root
+
+Workflow: run LinPEAS first → note anything it highlights in yellow/red → manually verify using the relevant technique above → check the exact binary/file against GTFOBins.
+
+---
+
+## Key Takeaways
+
+- Privilege escalation is about **broad enumeration**, not one clever trick — check all six categories, don't stop at the first dead end
+- **SUID, sudo, and capabilities** abuse are usually the fastest wins and the most common in CTFs
+- **Cron jobs and writable files** require more patience — checking permissions and sometimes waiting for timing
+- **Kernel exploits** are the most powerful but riskiest option — save them for last
+- **GTFOBins is the single most useful bookmark** in this entire process — almost every technique above ends with "now check this binary on GTFOBins"
+- Always run an automated script (**LinPEAS**) first to triage before going fully manual
